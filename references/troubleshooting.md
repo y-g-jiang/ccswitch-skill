@@ -198,3 +198,92 @@ The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account
   拷到别的机器要删掉或改路径，否则启动报错。
 - 归档会话是 `.jsonl.zst`，但 DB 里 `rollout_path` 常写 `.jsonl`——按 `.zst` 找文件。
 - Windows 路径在 DB 里可能带 `\\?\` 前缀，读写前先去掉。
+
+---
+
+## I. 桌面端模型菜单空了 / 只显示"自定义"
+
+见 [`desktop-app-and-router.md` §1](desktop-app-and-router.md)。速查三条闸门：
+
+- provider 的 `name` 必须是 `"OpenAI"`；
+- `base_url` 不能是 `127.0.0.1` / `localhost`；
+- `model_catalog_url` 不能返回空列表。
+
+任一不满足都会退化成"自定义 + 空菜单"，但**请求仍按 base_url 正常发出**，显示问题≠路由问题。
+
+---
+
+## J. 应用报 502，且 URL 指向 `http://127.0.0.1:...`
+
+**不是路由挂了，是系统代理把回环地址也代理走了。**
+
+判定：
+
+```powershell
+$env:HTTP_PROXY='http://127.0.0.1:7890'
+curl.exe -sS -o NUL -w "%{http_code}`n" http://127.0.0.1:8790/v1/models   # 502 = 被劫持
+```
+
+同时看本地路由日志：若**一条 HIT 都没有**，说明请求根本没到本机，即可确诊。
+
+修复（Clash Verge → `%APPDATA%\io.github.clash-verge-rev.clash-verge-rev\profiles\Merge.yaml`）：
+
+```yaml
+prepend-rules:
+  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+  - DOMAIN-SUFFIX,localhost,DIRECT
+```
+
+重启 Clash（界面+内核）后验证带代理访问 200。详见 `desktop-app-and-router.md` §3。
+
+---
+
+## K. `hook: <Event> Failed`
+
+`~/.codex/hooks.json` 里的命令执行失败。两类原因：
+
+1. 指向**不存在的路径**（常见于从别的机器拷来的配置，如 `C:/Users/win/.claude/notify.ps1`）；
+2. 用了 **POSIX shell 语法**（`if [ -f ... ]; then ...; fi`），Windows 下由 cmd 执行必然失败。
+
+修法：
+
+- 换成**本机真实存在**的 `.cmd`（例如 `C:\Users\<you>\.orca\agent-hooks\codex-hook.cmd`）；
+- 删掉不存在的 Stop hook（多组 Stop 会重复报两次）；
+- 删掉 `config.toml` 里旧的 `[hooks.state]` 段（`trusted_hash` 已失效）；
+- 下次启动会出现一次 `Hooks need review`，选 `2. Trust all and continue`。
+
+---
+
+## L. 配置噪音：ignored keys / model metadata
+
+| 提示 | 处理 |
+|---|---|
+| `network_access` / `windows_wsl_setup_acknowledged` / `disable_response_storage` is ignored | 直接删掉这些行，无副作用 |
+| `warning: Model metadata for X not found` | 无害；手工改 `models_cache.json` **消不掉**（CLI 用内置表），要消只能用别名路由换成已知模型名 |
+| `wire_api = "chat"` is no longer supported | Codex 0.163+ 只支持 `responses` |
+
+---
+
+## M. 有 CLI 在跑，只想重启桌面版
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/restart-codex-app.ps1
+```
+
+它只 `taskkill /F /T /IM ChatGPT.exe`，并在重启前后打印每个 CLI 的 `alive=True/False`。
+不要用 `restart-codex.ps1`——那会连 CLI 一起杀掉。
+
+---
+
+## N. 中转返回"渠道不存在"类 500（间歇性）
+
+实测同一 key、同一请求体：
+
+```
+第 1 次 -> HTTP 500  分组 ** 下模型 gemini-4-neon 的可用渠道不存在（retry）
+第 2 次 -> HTTP 200  37.8s
+```
+
+所以任何"夹在 Codex 和中转之间"的层都必须自带重试（429/500/502/503/504 + 连接错误）。
+如果你自己写这层，失败时请返回 **JSON**，不要返回 HTML——Codex 会把 HTML 报成
+`unexpected status 502 Bad Gateway: Unknown error`，掩盖真实原因。见 `desktop-app-and-router.md` §2.4。

@@ -1,0 +1,35 @@
+{
+  "listen": "127.0.0.1:8790",
+  "routes": [
+    {
+      "match": ["gemini"],
+      "base": "https://relay.example.com/v1",
+      "key": "sk-REPLACE_ME_GEMINI",
+      "name": "relay-gemini",
+      "models": [
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-4-argon",
+        "gemini-4-hydrogen"
+      ]
+    },
+    {
+      "match": ["gpt-6-luna", "gpt-6-instant"],
+      "as": "gemini-4-neon",
+      "base": "https://relay.example.com/v1",
+      "key": "sk-REPLACE_ME_GEMINI",
+      "name": "relay-gemini-alias",
+      "models": []
+    },
+    {
+      "match": ["*"],
+      "base": "https://relay.example.com/v1",
+      "key": "sk-REPLACE_ME_GPT",
+      "name": "relay-gpt",
+      "models": [
+        "gpt-6.1-sol",
+        "gpt-6-astra"
+      ]
+    }
+  ]
+}

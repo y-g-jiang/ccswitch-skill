@@ -88,15 +88,23 @@ python scripts/ccswitch.py official --account 0 --provider-id "OpenAI Official"
 
 | 文件 | 内容 |
 |---|---|
-| `SKILL.md` | 主文档：心智模型、数据地图、chenxiapi 示例、安全规则、检查清单 |
+| `SKILL.md` | 主文档：心智模型、数据地图、chenxiapi 示例、安全规则、检查清单、§11 模型菜单/本地路由/代理 |
 | `references/cc-switch-data-model.md` | CC Switch 的 DB/文件结构、GUI 切换做了什么、回写覆盖坑、手工加供应商 |
 | `references/codex-config-and-buckets.md` | `config.toml` 逐项说明、三种 provider 形态、线程桶迁移与回滚 |
 | `references/token-and-login.md` | refresh token 轮换、事故时间线、设备码登录、账号库结构 |
-| `references/troubleshooting.md` | 症状 → 根因 → 命令（含 4xx/5xx 速查、假死急救） |
+| `references/desktop-app-and-router.md` | 桌面端模型菜单的三个闸门、本地路由（分流/改写/重试）、代理劫持回环、hooks 噪音 |
+| `references/troubleshooting.md` | 症状 → 根因 → 命令（含 4xx/5xx 速查、假死急救、502/代理、hook 失败） |
 | `scripts/ccswitch.py` | 切换/查看/同步/桶迁移（无密钥，纯标准库） |
-| `scripts/restart-codex.ps1` | Windows：清锁 + AUMID 重拉桌面版 |
+| `scripts/codex_router.py` | 本地 OpenAI 兼容路由：按模型名分流 + 5xx 重试 + 请求日志 |
+| `scripts/restart-codex.ps1` | Windows：清锁 + AUMID 重拉桌面版（**会杀掉 CLI**） |
+| `scripts/restart-codex-app.ps1` | Windows：只重启桌面版，保留正在跑的 `codex` CLI |
 | `assets/relay-config.example.toml` | 中转配置模板（占位 key） |
 | `assets/official-config.example.toml` | 官方配置模板 |
+| `assets/router_config.example.json` | 本地路由的线路表模板（占位 key） |
+
+> **2026-11 新增**：桌面端模型菜单的三个闸门（`name` 必须是 `"OpenAI"`、`base_url` 不能是回环、
+> catalog 不能为空）、本地路由模式、Clash 劫持回环导致的 502、hooks/废弃配置键的噪音清理、
+> 以及"只重启桌面端不杀 CLI"的安全脚本。
 
 ---
 
@@ -133,4 +141,8 @@ rm -rf ~/.dsh/skills/ccswitchskill
 | `refresh_token_reused` | 只能重新登录（`codex login --device-auth`），登完立刻 `sync-tokens` |
 | 官方报 model not supported | 官方用 `gpt-6-astra`，别用中转的模型名 |
 | 中转 403 `INSUFFICIENT_BALANCE` | 余额为 0，充值/换 key，与模型无关 |
-| `codex exec` 卡住 | 后台运行时 stdin 没关；前台跑或重定向 `< /dev/null` |
+| `codex exec` 卡住 | 后台运行时 stdin 没关；前台跑或重定向 `< /dev/null`（Windows `< NUL`） |
+| 模型菜单空了 / 只显示"自定义" | provider 的 `name` 必须是 `"OpenAI"`，`base_url` 不能是 `127.0.0.1`，catalog 不能为空 |
+| 应用报 502 且 URL 是 `http://127.0.0.1:...` | 系统代理劫持了回环：Clash 加 `IP-CIDR,127.0.0.0/8,DIRECT` |
+| `hook: xxx Failed` | `~/.codex/hooks.json` 指向不存在路径或用了 bash 语法；换成真实 `.cmd` 并删掉旧 `[hooks.state]` |
+| 有 CLI 在跑，只想重启桌面版 | `scripts/restart-codex-app.ps1`（只杀 ChatGPT.exe 树） |

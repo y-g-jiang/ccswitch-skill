@@ -23,6 +23,9 @@ whenToUse: "当用户说『换到 XX 中转 / 切回官方 / 换回我的 ChatGP
 | 切完打不开 | `scripts/restart-codex.ps1`（Windows）或按 §7 手动清锁 |
 | 历史线程不见了 | `python scripts/ccswitch.py bucket-report`，再 `bucket-migrate` |
 | 报 `refresh_token_reused` | 只能重新登录（§5），并立刻 `sync-tokens` |
+| 模型菜单空了 / 只显示"自定义" | provider 的 `name` 必须写 `"OpenAI"`、`base_url` 不能是回环地址、catalog 不能为空（§11.1） |
+| 应用报 `502 Bad Gateway ... url: http://127.0.0.1:...` | 系统代理劫持了回环地址，给 Clash 加 `IP-CIDR,127.0.0.0/8,DIRECT`（§11.3） |
+| 有 CLI 在跑，只想重启桌面版 | `scripts/restart-codex-app.ps1`（只杀 ChatGPT.exe 进程树，不动 codex.exe，§11.4） |
 
 所有子命令都**先备份**再写入，备份落在 `~/.cc-switch/backups/<动作>-<时间戳>/`。
 
@@ -417,15 +420,19 @@ ccswitchskill/
 ├── README.md                     ← 安装与快速上手（给人看）
 ├── scripts/
 │   ├── ccswitch.py               ← 切换/查看/同步/桶迁移（无密钥，纯标准库）
-│   └── restart-codex.ps1         ← Windows：假死急救（清锁 + AUMID 重拉）
+│   ├── codex_router.py           ← 本地 OpenAI 兼容路由：按模型名分流 + 5xx 重试（§11.2）
+│   ├── restart-codex.ps1         ← Windows：全量急救（清锁 + AUMID 重拉；会杀掉 CLI！）
+│   └── restart-codex-app.ps1     ← Windows：只重启桌面版，保留正在跑的 codex CLI（§11.4）
 ├── references/
 │   ├── cc-switch-data-model.md   ← CC Switch 数据库/文件结构、GUI 与直改的差异
 │   ├── codex-config-and-buckets.md ← config.toml 全量对照 + 线程桶迁移细节
 │   ├── token-and-login.md        ← refresh token 轮换、设备码登录、账号库
+│   ├── desktop-app-and-router.md ← 模型菜单的三个闸门、本地路由、代理劫持、hooks 噪音
 │   └── troubleshooting.md        ← 报错 → 根因 → 处理（可复制命令）
 └── assets/
     ├── relay-config.example.toml     ← 中转配置模板（占位 key）
-    └── official-config.example.toml  ← 官方配置模板
+    ├── official-config.example.toml  ← 官方配置模板
+    └── router_config.example.json    ← 本地路由的线路表模板（占位 key）
 ```
 
 **安装位置**（DSH 会扫描这些根目录，取 `~/.dsh/skills` 最省事）：
@@ -436,3 +443,93 @@ ccswitchskill/
 ```
 
 放好后重开一个会话即可在技能列表看到 `ccswitchskill`；**不需要重启 DSH**（文件系统技能提供方会 watch）。
+
+---
+
+## 11. 进阶：桌面端模型菜单、本地路由与代理（2026-11 补）
+
+详细版见 [`references/desktop-app-and-router.md`](references/desktop-app-and-router.md)。这里是必须记住的几条。
+
+### 11.1 桌面端模型菜单的三个闸门
+
+只有在下面三条**同时**满足时，Codex 桌面版才显示内置模型表（GPT-6.2 Sol / 6.1 Sol / 6 Astra …）：
+
+1. provider 的 `name` 必须是 **`"OpenAI"`**（写 `"晨夕API"` / `"moyuu"` 等会变成"自定义"模式）；
+2. `base_url` **不能是回环地址**（`127.0.0.1` / `localhost`）；
+3. 若配了 `model_catalog_url`，它必须返回**非空**列表（返回 `[]` 也会退化）。
+
+退化的表现：右下角显示"自定义 极高"，点开只有一个空的「选择模型」框。
+
+> 但"显示自定义"≠ 请求发错。请求走的是 provider 的 `base_url`，模型名取请求体里的 `model`；要核实就看路由日志（§11.5）或 rollout 首行。
+
+### 11.2 本地路由：让"选模型"= "选供应商"
+
+`scripts/codex_router.py` 在 `127.0.0.1:8790` 提供 OpenAI 兼容端点，按模型名分流：
+
+```
+gemini*            → 中转 A（Gemini key）
+gpt-6-luna（别名）  → 改写成 gemini-4-neon → 中转 A
+其它（gpt-*）       → 中转 B（GPT key）
+```
+
+配置见 `assets/router_config.example.json`；Codex 侧只需：
+
+```toml
+[model_providers.custom]
+name = "OpenAI"
+base_url = "http://127.0.0.1:8790/v1"
+model_catalog_url = "http://127.0.0.1:8790/v1/models"
+wire_api = "responses"
+requires_openai_auth = true
+```
+
+**必须带重试**：中转渠道是间歇性的（同一请求第一次 500、20 秒后 200）。路由脚本对 429/500/502/503/504 和连接错误重试 4 次，全失败才回 `502`（JSON 体；回 HTML 会让 Codex 显示 "Unknown error"）。
+
+代价：`base_url` 是回环 → 模型菜单显示"自定义"；应用依赖这个本地进程（记得开机自启）。
+
+### 11.3 系统代理劫持回环地址 → 应用 502
+
+症状：应用报 `unexpected status 502 Bad Gateway: Unknown error, url: http://127.0.0.1:8790/...`，而路由日志里**一条 HIT 都没有**。
+
+原因：Codex 走系统代理（Clash 等），代理把 `127.0.0.1` 也转发到远端节点，远端连不到你本机的路由。
+
+判定：
+
+```powershell
+$env:HTTP_PROXY='http://127.0.0.1:7890'
+curl.exe -sS -o NUL -w "%{http_code}`n" http://127.0.0.1:8790/v1/models   # 502 = 被劫持
+```
+
+修复（Clash Verge，`profiles/Merge.yaml`）：
+
+```yaml
+prepend-rules:
+  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+  - DOMAIN-SUFFIX,localhost,DIRECT
+```
+
+重启 Clash（界面+内核）后，带代理访问应为 200。
+
+### 11.4 有 CLI 在跑时，只重启桌面端
+
+`restart-codex.ps1` 会 `taskkill codex.exe`，**连带杀掉用户正在用的 CLI 会话**。
+有 CLI 时改用 `scripts/restart-codex-app.ps1`：只杀 `ChatGPT.exe` 进程树，重启前后核对 CLI 的 pid 是否存活。
+
+### 11.5 别再被"界面显示"误导
+
+- 应用启动时可能把界面选中的模型**写回** `config.toml`；
+- 标签显示的是它自己的状态，不是真实路由；
+- 核实真实走向：路由日志 `POST <model> -> <route>`，或 `~/.codex/sessions/**/rollout-*.jsonl` 首行 `session_meta.payload.model`。
+
+### 11.6 噪音清理（不影响功能，但很烦）
+
+| 现象 | 处理 |
+|---|---|
+| `hook: Stop Failed` / `hook: UserPromptSubmit Failed` | `~/.codex/hooks.json` 指向了不存在的路径或用了 POSIX 语法；换成真实 `.cmd`，并删掉 `config.toml` 里旧的 `[hooks.state]`（改完 hook 会要求一次性信任：TUI 选 `2. Trust all and continue`） |
+| `Codex is ignoring N unrecognized configuration setting` | 删掉 `network_access` / `windows_wsl_setup_acknowledged` / `disable_response_storage` |
+| `warning: Model metadata for X not found` | 无害；手工往 `models_cache.json` 加条目**消不掉**（CLI 用内置表） |
+| `wire_api = "chat"` is no longer supported | Codex 0.163+ 只支持 `responses`，只提供 `/chat/completions` 的中转需要中间层转换 |
+
+### 11.7 附：Antigravity（反重力）接不了第三方 key
+
+它的语言服务器硬编码 `--api_server_url https://generativelanguage.googleapis.com`、`--cloud_code_endpoint https://daily-cloudcode-pa.googleapis.com`，包内没有 `openai` / `compatible` / `customProvider` / `apiKey` 入口，认证走 Google 账号 OAuth。New-API 的 `sk-` key 没有可填位置。
